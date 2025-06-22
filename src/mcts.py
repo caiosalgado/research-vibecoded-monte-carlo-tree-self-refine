@@ -325,10 +325,12 @@ class MCTS:
         if prompt_type == PromptType.RANDOM_DONT_KNOW:
             debug_printer.step_random_dont_know_response()
             
-            # For "don't know" responses, the prompt IS the response
-            child.response = generate_prompt(child.problem_data, prompt_type)
+            # For "don't know" responses, create a proper user prompt first
+            prompt = generate_prompt(child.problem_data, PromptType.WEAK_ANSWER)  # Use weak answer prompt as user question
+            child.response = generate_prompt(child.problem_data, prompt_type)  # "I don't know" response
             child.conversation_history = [
                 {"role": "system", "content": self.llm.system_prompt},
+                {"role": "user", "content": prompt},
                 {"role": "assistant", "content": child.response}
             ]
             
@@ -646,7 +648,7 @@ class MCTS:
     def _select_best_node_global(self) -> Node:
         """Select node with highest UCT from ALL nodes (excluding root)"""
         eligible_nodes = [node for name, node in self.nodes.items() 
-                         if name != "None"]  # All except root
+                         if name != "None" and self._can_refine_node(node)]  # All except root AND can be refined
         
         if not eligible_nodes:
             raise ValueError("No eligible nodes for selection")
@@ -654,7 +656,7 @@ class MCTS:
         best_node = max(eligible_nodes, key=lambda n: n.uct_value)
         
         # Recalculate reward for the selected node and append to q_list
-        best_node.recalculate_and_store_reward(self)
+        # best_node.recalculate_and_store_reward(self)
         
         debug_printer.best_node_selected_global(
             best_node.name, 
@@ -712,11 +714,14 @@ class MCTS:
 
     def _create_refinement(self, original_node: Node) -> Node:
         """Create a refinement of any node (combines existing refinement logic)"""
-        # Generate reflection
-        reflection = self._generate_reflection(original_node)
+        # Create refined node name first so we can use it in logging
+        refined_name = self._create_refined_node_name(original_node.name)
+        
+        # Generate reflection (logging will use refined node name)
+        reflection = self._generate_reflection(original_node, refined_name)
         
         # Generate improved node
-        refined_node = self._generate_refinement(original_node, reflection)
+        refined_node = self._generate_refinement(original_node, reflection, refined_name)
         
         return refined_node
 
@@ -789,15 +794,15 @@ class MCTS:
                 processed_nodes.add(parent.name)
                 nodes_to_process.append(parent)
 
-    def _generate_reflection(self, node: Node) -> str:
+    def _generate_reflection(self, node: Node, refined_name: str) -> str:
         """Generate critical reflection for a node"""
         debug_printer.section_reflection_generation(
             node.name,
-            node.name,
+            refined_name,  # Use refined name for logging
             node.parent.name if node.parent else None
         )
         
-        debug_printer.generating_reflection(node.name)
+        debug_printer.generating_reflection(refined_name)  # Use refined name for logging
         
         debug_printer.step_creating_reflection_prompt()
         reflection_prompt = create_reflection_prompt(
@@ -805,26 +810,23 @@ class MCTS:
             node.response,
             node.evaluation_results
         )
-        debug_printer.prompt_sent(reflection_prompt, node.name, truncate=False)
+        debug_printer.prompt_sent(reflection_prompt, refined_name, truncate=False)  # Use refined name for logging
         
         debug_printer.step_getting_reflection_from_llm()
         reflection = self.llm.respond(reflection_prompt, print_response=False)
-        debug_printer.llm_response(reflection, node.name, truncate=False)
+        debug_printer.llm_response(reflection, refined_name, truncate=False)  # Use refined name for logging
         
-        # Log reflection interaction
-        self.logger.log_llm_interaction(node.name, "reflection", reflection_prompt, reflection)
+        # Log reflection interaction using refined name
+        self.logger.log_llm_interaction(refined_name, "reflection", reflection_prompt, reflection)
         
         debug_printer.reflection_generated_success(len(reflection))
         debug_printer.reflection_generated(len(reflection))
         
         return reflection
         
-    def _generate_refinement(self, original_node: Node, reflection: str) -> Node:
+    def _generate_refinement(self, original_node: Node, reflection: str, refined_name: str) -> Node:
         """Generate a refined node based on reflection"""
         debug_printer.generating_refinement(original_node.name)
-        
-        # Create refined node name
-        refined_name = self._create_refined_node_name(original_node.name)
         
         debug_printer.section_refinement_generation(
             original_node.name,

@@ -19,6 +19,7 @@ PROBLEMS_DATA_FILE = "data/leetcode_problems.json"
 
 # Default problem IDs for testing
 DEFAULT_PROBLEM_ID = "twoSum"
+# DEFAULT_PROBLEM_ID = "isMatch"
 
 # Evaluation settings
 DEFAULT_TIMEOUT_SECONDS = 3.0

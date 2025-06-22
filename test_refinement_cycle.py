@@ -17,10 +17,10 @@ def test_refinement_cycle(debug=True):
     llm = AISuiteClient(model=DEFAULT_MODEL)
     
     # Initialize MCTS with max_iter=1 for one refinement iteration and debug mode
-    mcts = MCTS(llm=llm, max_iter=5, debug=debug)
+    mcts = MCTS(llm=llm, max_iter=100, debug=debug)
     
     # Run on twoSum problem
-    problem_id = "twoSum"
+    problem_id = "mergeKLists"
     
     print(f"🎯 Running MCTS on problem: {problem_id}")
     print(f"📊 Max iterations: {mcts.max_iter}")

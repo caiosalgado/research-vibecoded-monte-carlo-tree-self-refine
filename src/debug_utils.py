@@ -35,8 +35,10 @@ class DebugPrinter:
         'warning': '⚠️'
     }
     
-    def __init__(self, enabled: bool = True):
+    def __init__(self, enabled: bool = True, full_llm_text: bool = True, show_llm_interactions: bool = True):
         self.enabled = enabled
+        self.full_llm_text = full_llm_text  # When False, truncate LLM input/output
+        self.show_llm_interactions = show_llm_interactions  # When True, always show LLM interactions
         self.step_counter = 0
         
     def section_header(self, title: str, node_name: str = None, node_type: str = None, parent_name: str = None):
@@ -72,7 +74,7 @@ class DebugPrinter:
         
     def prompt_sent(self, prompt: str, node_name: str = None, truncate: bool = False):
         """Print sent prompt with formatting"""
-        if not self.enabled:
+        if not self.show_llm_interactions:
             return
             
         header = "📤 PROMPT SENT TO LLM"
@@ -84,13 +86,14 @@ class DebugPrinter:
         box_width = 78  # Increased by 20 characters
         print("┌" + "─" * box_width + "┐")
         
-        if truncate and len(prompt) > 1000:
-            lines = prompt.split('\n')
-            if len(lines) > 40:
-                displayed_lines = lines[:20] + ['...'] + lines[-20:]
-                prompt_display = '\n'.join(displayed_lines)
-            else:
-                prompt_display = prompt[:1000] + "..." if len(prompt) > 1000 else prompt
+        # Determine if we should apply truncation
+        should_truncate = not self.full_llm_text or truncate
+        
+        if should_truncate and len(prompt) > 200:
+            # Use first 100 and last 100 characters approach
+            first_100 = prompt[:100]
+            last_100 = prompt[-100:]
+            prompt_display = first_100 + "\n\n... [TRUNCATED] ...\n\n" + last_100
         else:
             prompt_display = prompt
             
@@ -107,7 +110,7 @@ class DebugPrinter:
         
     def llm_response(self, response: str, node_name: str = None, truncate: bool = False):
         """Print LLM response with formatting"""
-        if not self.enabled:
+        if not self.show_llm_interactions:
             return
             
         header = "📥 LLM RESPONSE"
@@ -119,13 +122,14 @@ class DebugPrinter:
         box_width = 78  # Increased by 20 characters
         print("┌" + "─" * box_width + "┐")
         
-        if truncate and len(response) > 1000:
-            lines = response.split('\n')
-            if len(lines) > 40:
-                displayed_lines = lines[:20] + ['...'] + lines[-20:]
-                response_display = '\n'.join(displayed_lines)
-            else:
-                response_display = response[:1000] + "..." if len(response) > 1000 else response
+        # Determine if we should apply truncation
+        should_truncate = not self.full_llm_text or truncate
+        
+        if should_truncate and len(response) > 200:
+            # Use first 100 and last 100 characters approach
+            first_100 = response[:100]
+            last_100 = response[-100:]
+            response_display = first_100 + "\n\n... [TRUNCATED] ...\n\n" + last_100
         else:
             response_display = response
             
@@ -807,10 +811,19 @@ class DebugPrinter:
 
 
 # Global debug printer instance
-debug_printer = DebugPrinter(enabled=False)  # Will be enabled when debug mode is on
+debug_printer = DebugPrinter(enabled=False, full_llm_text=True, show_llm_interactions=True)  # Will be enabled when debug mode is on
 
 
-def set_debug_mode(enabled: bool):
+def set_debug_mode(enabled: bool, full_llm_text: bool = None):
     """Enable or disable debug mode globally"""
     global debug_printer
-    debug_printer.enabled = enabled 
+    
+    # If full_llm_text is not specified, set it based on enabled
+    if full_llm_text is None:
+        full_llm_text = enabled  # When debug=True, show full text; when debug=False, truncate
+    
+    # Both debug=True and debug=False show everything
+    # The only difference is text truncation
+    debug_printer.enabled = True  # Always show all debug info
+    debug_printer.full_llm_text = full_llm_text  # True=full text, False=truncated
+    debug_printer.show_llm_interactions = True  # Always show LLM interactions 
