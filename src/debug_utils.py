@@ -726,6 +726,16 @@ class DebugPrinter:
             return
         print(f"🔄 REWARD RECALCULATED for {node_name}: {new_reward:.2f} (q_list now has {q_list_length} values)")
     
+    def parent_reward_recalculated_before_child(self, parent_name: str, new_reward: float, full_q_list: List[float], child_name: str):
+        """Debug message for parent reward recalculation before child evaluation"""
+        if not self.enabled:
+            return
+        print(f"👨‍👦 PARENT REWARD RECALCULATED before evaluating child {child_name}:")
+        print(f"   Parent: {parent_name}")
+        print(f"   New reward: {new_reward:.2f}")
+        print(f"   Full q_list: {full_q_list}")
+        print(f"   Visit count: {len(full_q_list)}")
+    
     def detailed_node_information(self, mcts: Any, preview_chars: int = 30):
         """Print detailed information for every node with truncated previews.
         Args:

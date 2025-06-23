@@ -49,6 +49,9 @@ def generate_prompt(problem_data: Dict[str, Any], prompt_type: PromptType) -> st
 class Node:
     """Represents a node in the MCTS tree - stores minimal state"""
     
+    # Global counter for unique node naming
+    _global_counter = 0
+    
     def __init__(self, name: str, problem_id: str, prompt_type: PromptType = PromptType.ROOT, parent: Optional['Node'] = None):
         self.name = name
         self.problem_id = problem_id  # Store only ID, not full data
@@ -149,8 +152,8 @@ class Node:
         """Centralized parent visits calculation - DRY principle"""
         if self.parent is None:
             return 1  # Root has no parent, use 1 for calculations
-        parent_q_list_length = len(self.parent.q_list)
-        return parent_q_list_length if parent_q_list_length > 0 else 1
+        parent_visit_count = self.parent.visit_count
+        return parent_visit_count if parent_visit_count > 0 else 1
     
     def _calculate_exploration_term(self, exploration_constant: float, parent_visits: int, own_visits: int) -> float:
         """Centralized exploration term calculation - DRY principle"""
@@ -169,13 +172,13 @@ class Node:
         Returns:
             Q value calculated from q_list, or 0.0 if q_list is empty
         """
-        if len(self.q_list) == 0:
+        if self.visit_count == 0:
             return 0.0  # No rewards yet
-        elif len(self.q_list) == 1:
+        elif self.visit_count == 1:
             return self.q_list[0]  # Only one reward, use it directly
         else:
             min_reward = min(self.q_list)
-            avg_reward = sum(self.q_list) / len(self.q_list)
+            avg_reward = sum(self.q_list) / self.visit_count
             return (min_reward + avg_reward) / 2
         
     def recalculate_and_store_reward(self, mcts_instance):
@@ -193,7 +196,7 @@ class Node:
             if mcts_instance.debug:
                 from .debug_utils import debug_printer
                 debug_printer.reward_recalculated_and_stored(
-                    self.name, new_reward, len(self.q_list)
+                    self.name, new_reward, self.visit_count
                 )
         
     def to_dict(self):
@@ -204,7 +207,7 @@ class Node:
             'prompt_type': self.prompt_type.value,
             'reward': self.reward,
             'q_list': self.q_list.copy(),  # Copy to avoid external modification
-            'q_list_length': len(self.q_list),  # Keep for backward compatibility
+            'q_list_length': self.visit_count,  # Keep for backward compatibility
             'visit_count': self.visit_count,  # Now guaranteed to match q_list_length
             'uct_value': self.uct_value,
             'response_length': len(self.response),
@@ -272,7 +275,7 @@ class MCTS:
         self._generate_initial_children()
         
         # Step 3: Evaluate children
-        self._evaluate_children()
+        self._evaluate_initial_children_batch()
         
         # Step 4: Calculate UCT for initial children
         self._calculate_initial_uct()
@@ -373,8 +376,8 @@ class MCTS:
         
         return child
         
-    def _evaluate_children(self):
-        """Run reward function for each child"""
+    def _evaluate_initial_children_batch(self):
+        """Evaluate all initial children of root node during setup phase"""
         debug_printer.evaluating_children()
         
         for child in self.root.children:
@@ -638,7 +641,7 @@ class MCTS:
             self.logger.log_refinement_cycle(iteration + 1, selected_node.name, refined_node.name)
             
             # Evaluate refinement
-            self._evaluate_single_node(refined_node)
+            self._evaluate_selected_node_with_parent_update(refined_node)
             
             # Backpropagate UCT values using new algorithm
             self._backpropagate_uct()
@@ -670,26 +673,10 @@ class MCTS:
         return best_node
 
     def _create_refined_node_name(self, original_name: str) -> str:
-        """Generate name for refined nodes with sequential numbering"""
-        # For refinements of refinements, we increment from the original name
-        # e.g., root.1.dk.rf_1 -> root.1.dk.rf_2 (not root.1.dk.rf_1.rf_1)
-        if ".rf_" in original_name:
-            # Extract base name and current refinement number
-            parts = original_name.rsplit(".rf_", 1)
-            base_name = parts[0]
-            current_rf_num = int(parts[1])
-            next_rf_num = current_rf_num + 1
-        else:
-            # First refinement
-            base_name = original_name
-            next_rf_num = 1
-        
-        # Find the next available refinement number
-        while True:
-            candidate_name = f"{base_name}.rf_{next_rf_num}"
-            if candidate_name not in self.nodes:
-                return candidate_name
-            next_rf_num += 1
+        """Generate name for refined nodes with global unique counter"""
+        # Use global counter to ensure unique names across all nodes
+        Node._global_counter += 1
+        return f"{original_name}.rf_{Node._global_counter}"
             
     def _can_refine_node(self, node: Node) -> bool:
         """Check if a node can be refined based on child constraints"""
@@ -892,8 +879,8 @@ class MCTS:
         debug_printer.refinement_node_created(refined_name)
         return refined_node
         
-    def _evaluate_single_node(self, node: Node):
-        """Evaluate a single node with reward function"""
+    def _evaluate_selected_node_with_parent_update(self, node: Node):
+        """Evaluate a selected node and update parent's reward/visit count"""
         debug_printer.section_single_node_evaluation(
             node.name,
             node.prompt_type.value,
@@ -901,6 +888,22 @@ class MCTS:
         )
         
         debug_printer.evaluating_single_node(node.name)
+        
+        # FIRST: Recalculate parent reward before evaluating child
+        if node.parent and node.parent.name != "None":
+            parent_reward = self._get_reward_for_node(node.parent)
+            node.parent.q_list.append(parent_reward)
+            
+            # Log parent reward recalculation with full q_list
+            debug_printer.parent_reward_recalculated_before_child(
+                node.parent.name, 
+                parent_reward, 
+                node.parent.q_list.copy(),  # Show full q_list
+                node.name
+            )
+            
+            # Log parent evaluation for tracking
+            self.logger.log_evaluation(node.parent.name, node.parent.evaluation_results, parent_reward)
         
         # Run code evaluation
         debug_printer.step_running_code_tests()
