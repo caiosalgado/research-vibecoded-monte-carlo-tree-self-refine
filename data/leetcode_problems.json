@@ -62,7 +62,7 @@
       "function_signature": "def longestPalindrome(s: str) -> str:",
       "initial_code": "def longestPalindrome(s: str) -> str:\n    # Your solution here\n    pass",
       "tests": [
-        {"input": ["babad"], "expected": "bab"},
+        {"input": ["babad"], "expected": "bab", "also_accepted": ["aba"]},
         {"input": ["cbbd"], "expected": "bb"}
       ]
     },
@@ -91,11 +91,11 @@
           "expected": [1,1,2,3,4,4,5,6]
         },
         {
-          "input": [],
+          "input": [[]],
           "expected": []
         },
         {
-          "input": [[]],
+          "input": [[[]]],
           "expected": []
         }
       ]

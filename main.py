@@ -48,7 +48,7 @@ print(response)
 print()
 
 # Extract Code
-code = extract_code_delimiters(response)
+code = extract_code_delimiters(response, problem['id'])
 
 print("=" * 80)
 print("🔧 EXTRACTED CODE")
