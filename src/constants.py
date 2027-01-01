@@ -22,12 +22,18 @@ DEFAULT_PROBLEM_ID = "twoSum"
 # DEFAULT_PROBLEM_ID = "isMatch"
 
 # Evaluation settings
-DEFAULT_TIMEOUT_SECONDS = 3.0
+DEFAULT_TIMEOUT_SECONDS = 5.0
 OLLAMA_TIMEOUT = 600
 
 # MCTS settings
 REWARD_PARSING_RETRIES = 3 
 MAX_CHILDREN_PER_NODE = 3
+MIN_REWARD = -100.0  # Used when a new answer never gets a readable score
+
+# Full score suppression (paper, section 3.2): rewards above the threshold lose
+# a constant amount. The paper gives the threshold but not the amount.
+FULL_SCORE_THRESHOLD = 95
+FULL_SCORE_PENALTY = 50
 
 # UCT (Upper Confidence Bound applied to Trees) settings
 UCT_EXPLORATION_CONSTANT = 1.414  # sqrt(2) - common default value

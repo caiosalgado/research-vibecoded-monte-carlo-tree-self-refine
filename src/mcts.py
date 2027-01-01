@@ -14,7 +14,7 @@ from .execution_logger import MCTSExecutionLogger
 from .client import AISuiteClient
 from .evaluator import CodeTester, extract_code_delimiters, get_problem
 from .prompt_templates import create_random_dont_know_prompt, create_weak_answer, call_reward, create_reflection_prompt, create_improvement_prompt
-from .constants import REWARD_PARSING_RETRIES, UCT_EXPLORATION_CONSTANT, UCT_EPSILON, MAX_CHILDREN_PER_NODE
+from .constants import REWARD_PARSING_RETRIES, UCT_EXPLORATION_CONSTANT, UCT_EPSILON, MAX_CHILDREN_PER_NODE, MIN_REWARD, FULL_SCORE_THRESHOLD, FULL_SCORE_PENALTY
 from .regex_patterns import regex_parse_score_comprehensive, SCORE_PATTERNS
 from .debug_utils import debug_printer, set_debug_mode
 
@@ -87,7 +87,7 @@ class Node:
     @property
     def code(self) -> str:
         """Extract code on demand - never stored"""
-        return extract_code_delimiters(self.response)
+        return extract_code_delimiters(self.response, self.problem_id)
         
     def calculate_uct(self, exploration_constant: float = UCT_EXPLORATION_CONSTANT) -> float:
         """
@@ -181,6 +181,18 @@ class Node:
             avg_reward = sum(self.q_list) / self.visit_count
             return (min_reward + avg_reward) / 2
         
+    def backed_up_q(self) -> float:
+        """
+        Q value after backpropagation: Q'(a) = (Q(a) + max Q'(children)) / 2
+
+        Uses the children's own backed up values, so a good answer deep in the
+        tree reaches every ancestor and not only its parent.
+        """
+        q_value = self.calculate_q_value()
+        if not self.children:
+            return q_value
+        return (q_value + max(child.backed_up_q() for child in self.children)) / 2
+
     def recalculate_and_store_reward(self, mcts_instance):
         """
         Recalculate the reward for this node and append it to q_list
@@ -191,6 +203,8 @@ class Node:
         # Only recalculate if node has been evaluated before
         if self.evaluation_results is not None:
             new_reward = mcts_instance._get_reward_for_node(self)
+            if new_reward is None:
+                return
             self.q_list.append(new_reward)
             
             if mcts_instance.debug:
@@ -222,18 +236,22 @@ class Node:
 class MCTS:
     """Monte Carlo Tree Search with Self-Refine"""
     
-    def __init__(self, llm: AISuiteClient, max_iter: int = 0, debug: bool = False):
+    def __init__(self, llm: AISuiteClient, max_iter: int = 4, debug: bool = False,
+                 stop_when_solved: bool = True):
         """
         Initialize MCTS
         
         Args:
             llm: AISuiteClient instance for LLM interactions
-            max_iter: Maximum iterations (0 for initial step-by-step implementation)
+            max_iter: Number of rollouts (the paper reports 4 and 8)
             debug: Enable detailed debug output
+            stop_when_solved: Stop once an answer passes every visible test
         """
         self.llm = llm
         self.max_iter = max_iter
         self.debug = debug
+        self.stop_when_solved = stop_when_solved
+        self.result: Optional[Dict[str, Any]] = None
         self.root: Optional[Node] = None
         self.nodes: Dict[str, Node] = {}
         self.problem_id: Optional[str] = None  # Store only ID, not data
@@ -265,8 +283,10 @@ class MCTS:
         
         debug_printer.start_mcts()
         
-        # Store problem ID only
+        # Store problem ID only, and drop the tree of any previous run
         self.problem_id = problem_id
+        self.nodes = {}
+        self.result = None
         
         # Step 1: Create root node
         self._create_root_node()
@@ -288,10 +308,39 @@ class MCTS:
         # Step 6: Generate summary
         self._generate_final_summary()
         
+        # Step 7: Pick the best answer and check it on all tests, hidden one included
+        self.result = self._evaluate_best_solution()
+        self.logger.execution_log["result"] = self.result
+
         # Finalize and save execution log
         self.logger.finalize_and_save(self.nodes, problem_id)
         
         debug_printer.mcts_completed()
+        return self.result
+
+    def best_node(self) -> Node:
+        """Best answer so far: most visible tests passed, then highest Q value"""
+        answers = [node for node in self.nodes.values() if node is not self.root]
+        return max(answers, key=lambda node: (node.evaluation_results['accuracy'], node.calculate_q_value()))
+
+    def is_solved(self) -> bool:
+        """True when some answer passes every visible test"""
+        return self.best_node().evaluation_results['accuracy'] == 1.0
+
+    def _evaluate_best_solution(self) -> Dict[str, Any]:
+        """Run the best answer on all tests. The search itself never sees the hidden test."""
+        node = self.best_node()
+        full = self.tester.run_evaluation(node.code, node.problem_data, test_type='all')
+        return {
+            'problem_id': self.problem_id,
+            'node': node.name,
+            'code': node.code,
+            'q_value': node.calculate_q_value(),
+            'visible_accuracy': node.evaluation_results['accuracy'],
+            'full_accuracy': full['accuracy'],
+            'solved': full['accuracy'] == 1.0,
+            'rollouts': sum(1 for n in self.nodes.values() if n.prompt_type == PromptType.REFINEMENT),
+        }
         
     def _create_root_node(self):
         """Create the root node called 'None'"""
@@ -413,6 +462,8 @@ class MCTS:
             # Get reward with retry mechanism
             debug_printer.step_parsing_reward()
             reward = self._parse_reward_with_retry(reward_prompt, child)
+            if reward is None:
+                reward = MIN_REWARD
             
             # Add initial reward to q_list (SSOT for rewards)
             child.q_list.append(reward)
@@ -420,7 +471,7 @@ class MCTS:
             # Log evaluation
             self.logger.log_evaluation(child.name, evaluation_results, reward)
             
-            if reward > -100:
+            if reward > MIN_REWARD:
                 debug_printer.reward_parsed_successfully(reward)
             else:
                 debug_printer.reward_parsing_failed_default(reward)
@@ -432,7 +483,7 @@ class MCTS:
                 evaluation_results.get('total', 0)
             )
     
-    def _parse_reward_with_retry(self, reward_prompt: str, child: Node) -> float:
+    def _parse_reward_with_retry(self, reward_prompt: str, child: Node) -> Optional[float]:
         """Parse reward score from LLM response with retry mechanism"""
         for attempt in range(REWARD_PARSING_RETRIES):
             debug_printer.step_reward_evaluation_attempt(attempt + 1)
@@ -470,7 +521,7 @@ class MCTS:
         # All attempts failed
         debug_printer.all_attempts_failed_default(REWARD_PARSING_RETRIES)
         debug_printer.reward_parse_all_failed(REWARD_PARSING_RETRIES)
-        return -101.0
+        return None
     
     def _parse_reward(self, reward_response: str, attempt: int = 1) -> Optional[float]:
         """Parse reward score from LLM response - returns None if parsing fails"""
@@ -482,6 +533,9 @@ class MCTS:
             
             if score is not None:
                 debug_printer.reward_parsed_successfully(score)
+                # Full score suppression
+                if score > FULL_SCORE_THRESHOLD:
+                    score -= FULL_SCORE_PENALTY
                 return score
             else:
                 debug_printer.no_valid_score_found()
@@ -624,6 +678,9 @@ class MCTS:
     def _iterative_refinement_cycles(self):
         """Run iterative MCTS refinement for max_iter iterations"""
         for iteration in range(self.max_iter):
+            if self.stop_when_solved and self.is_solved():
+                break
+
             debug_printer.refinement_iteration_start(iteration + 1, self.max_iter)
             
             # Select best node from ALL nodes
@@ -714,72 +771,21 @@ class MCTS:
 
     def _backpropagate_uct(self):
         """
-        Backpropagate UCT values using the new algorithm:
-        1. Identify leaf nodes (nodes with no children)
-        2. Calculate UCT for leaf nodes using their q_list
-        3. For each parent/ancestor, update Q using: q_new = (q_current + max(q_children)) / 2
-        4. Use temporary Q values to recalculate UCT without modifying q_list
+        Update the UCT of every node from its backed up Q value.
+
+        The q_list of each node keeps only its own reward samples. The influence
+        of the children is computed on the fly by Node.backed_up_q().
         """
         debug_printer.global_uct_calculation()
-        
-        # Step 1: Identify all leaf nodes (nodes with no children)
-        leaf_nodes = []
-        for node_name, node in self.nodes.items():
-            if node_name != "None" and len(node.children) == 0:  # Skip root, find leaves
-                leaf_nodes.append(node)
-        
-        debug_printer.backpropagation_started(len(leaf_nodes))
-        
-        # Step 2: Calculate UCT for leaf nodes using current method (q_list-based)
-        for leaf_node in leaf_nodes:
-            old_uct = leaf_node.uct_value
-            leaf_node.uct_value = leaf_node.calculate_uct()
-            debug_printer.node_uct_updated(leaf_node.name, old_uct, leaf_node.uct_value)
-            
-            # Log backpropagation step for leaf node
-            self.logger.log_backpropagation_step(leaf_node.name, old_uct, leaf_node.uct_value)
-        
-        # Step 3 & 4: Backpropagate to parents and ancestors
-        processed_nodes = set()  # Track processed nodes to avoid duplicates
-        
-        # Start from leaf nodes and work up to root
-        nodes_to_process = leaf_nodes.copy()
-        
-        while nodes_to_process:
-            current_node = nodes_to_process.pop(0)
-            
-            # Process parent if it exists and hasn't been processed
-            if current_node.parent and current_node.parent.name not in processed_nodes:
-                parent = current_node.parent
-                
-                # Skip root node
-                if parent.name == "None":
-                    continue
-                
-                # Calculate temporary Q value: q_new = (q_current + max(q_children)) / 2
-                if len(parent.children) > 0:
-                    # Get current Q value from parent's q_list using centralized calculation
-                    current_q = parent.calculate_q_value()
-                    
-                    # Get maximum Q value from children using centralized calculation
-                    max_child_q = max(child.calculate_q_value() for child in parent.children)
-                    
-                    # Calculate new temporary Q value
-                    temp_q = (current_q + max_child_q) / 2
-                    
-                    # Calculate UCT with temporary Q value
-                    old_uct = parent.uct_value
-                    parent.uct_value = parent.calculate_uct_with_temp_q(temp_q)
-                    debug_printer.node_uct_updated(parent.name, old_uct, parent.uct_value)
-                    
-                    # Log backpropagation step for parent
-                    self.logger.log_backpropagation_step(parent.name, old_uct, parent.uct_value, temp_q)
-                    
-                    debug_printer.backpropagation_temp_q_calculated(parent.name, temp_q, current_q, max_child_q)
-                
-                # Mark as processed and add to queue for further propagation
-                processed_nodes.add(parent.name)
-                nodes_to_process.append(parent)
+
+        for node in self.nodes.values():
+            if node is self.root:
+                continue
+            old_uct = node.uct_value
+            q_value = node.backed_up_q()
+            node.uct_value = node.calculate_uct_with_temp_q(q_value)
+            debug_printer.node_uct_updated(node.name, old_uct, node.uct_value)
+            self.logger.log_backpropagation_step(node.name, old_uct, node.uct_value, q_value)
 
     def _generate_reflection(self, node: Node, refined_name: str) -> str:
         """Generate critical reflection for a node"""
@@ -892,7 +898,10 @@ class MCTS:
         # FIRST: Recalculate parent reward before evaluating child
         if node.parent and node.parent.name != "None":
             parent_reward = self._get_reward_for_node(node.parent)
-            node.parent.q_list.append(parent_reward)
+            if parent_reward is None:
+                parent_reward = node.parent.reward  # No readable score: keep the samples we have
+            else:
+                node.parent.q_list.append(parent_reward)
             
             # Log parent reward recalculation with full q_list
             debug_printer.parent_reward_recalculated_before_child(
@@ -920,6 +929,8 @@ class MCTS:
         # Create and process reward
         debug_printer.step_getting_reward_evaluation()
         reward = self._get_reward_for_node(node)
+        if reward is None:
+            reward = MIN_REWARD
         
         # Add initial reward to q_list (SSOT for rewards)
         node.q_list.append(reward)
@@ -927,7 +938,7 @@ class MCTS:
         # Log evaluation for single node
         self.logger.log_evaluation(node.name, evaluation_results, reward)
         
-        if reward > -100:
+        if reward > MIN_REWARD:
             debug_printer.reward_parsed_successfully(reward)
         else:
             debug_printer.reward_parsing_failed_default(reward)
@@ -939,7 +950,7 @@ class MCTS:
             evaluation_results.get('total', 0)
         )
         
-    def _get_reward_for_node(self, node: Node) -> float:
+    def _get_reward_for_node(self, node: Node) -> Optional[float]:
         """Get reward for a node using the reward function"""
         debug_printer.step_creating_reward_prompt()
         reward_prompt = call_reward(
@@ -994,7 +1005,7 @@ class MCTS:
             debug_printer.code_extraction_stats_warning(nodes_with_code, len(all_nodes), code_success_rate)
         
         # Check reward parsing success
-        valid_rewards = sum(1 for node in all_nodes if node['reward'] > -100)
+        valid_rewards = sum(1 for node in all_nodes if node['reward'] > MIN_REWARD)
         reward_success_rate = valid_rewards / len(all_nodes) if all_nodes else 0
         if reward_success_rate >= 0.8:
             debug_printer.reward_parsing_stats_success(valid_rewards, len(all_nodes), reward_success_rate)

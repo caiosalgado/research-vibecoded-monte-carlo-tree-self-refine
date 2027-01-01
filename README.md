@@ -1,158 +1,75 @@
-# 🧬 Research VibeCoded: Monte Carlo Tree Self-Refine
+# Monte Carlo Tree Self-Refine for code
 
-**Part of the Research VibeCoded Series** - Implementing key Artificial Intelligence research papers through hands-on coding projects.
+An implementation of the **MCT Self-Refine (MCTSr)** algorithm from [Accessing GPT-4 level Mathematical Olympiad Solutions via Monte Carlo Tree Self-refine with LLaMa-3 8B](https://arxiv.org/abs/2406.07394) (Zhang et al., 2024).
 
-## 📄 Research Paper
+The paper uses it for math. This project applies the same search to coding problems, with local models through Ollama. It does not reproduce the paper's benchmarks.
 
-This project implements concepts from:
+## Run it
 
-**"Accessing GPT-4 level Mathematical Olympiad Solutions via Monte Carlo Tree Self-refine with LLama-3 8B: A Technical Report"**  
-*Zhang et al., 2024*
-
-## ⚠️ Project Status
-
-**🚧 WORK IN PROGRESS 🚧**
-
-This project is currently in development and implements only the foundational evaluation system. The core Monte Carlo Tree Self-refine algorithm from the paper is not yet implemented.
-
-### Current Implementation:
-- ✅ **Automated Code Evaluation System** - Tests LLM-generated solutions
-- ✅ **Multi-run Benchmarking** - Statistical reliability testing
-- ✅ **Structured Problem Loading** - LeetCode-style coding challenges
-- ✅ **Comprehensive Reporting** - CSV and JSON output formats
-
-### Planned Implementation:
-- 🚧 **Monte Carlo Tree Search** - Core algorithm from the paper
-- 🚧 **Self-refine Mechanism** - Iterative solution improvement
-- 🚧 **Performance Optimization** - Matching paper benchmarks
-
-## 🎯 About Research VibeCoded
-
-Research VibeCoded is a series of projects that implement cutting-edge AI research papers through practical, hands-on coding. Each project breaks down complex academic concepts into understandable, executable code.
-
-**Goals:**
-- Make AI research accessible through code
-- Bridge theory and practice
-- Create reusable implementations
-- Foster learning and experimentation
-
-## 📁 Current Project Structure
-
-```
-├── main.py                    # Interactive single-problem evaluation
-├── benchmark_challenges.py    # Multi-model benchmark runner
-├── src/
-│   ├── __init__.py
-│   ├── client.py             # AISuite LLM integration
-│   ├── evaluator.py          # Code evaluation engine
-│   └── batch_runner.py       # Batch processing & benchmarking
-├── data/
-│   └── leetcode_problems.json # Problem dataset
-└── results/                  # Generated evaluation results
-```
-
-## 🚀 Quick Start
-
-### Prerequisites
+You need [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com).
 
 ```bash
-# Install dependencies
-uv install
-
-# Ensure Ollama is running with desired models
-ollama serve
+uv sync
+uv run pytest                    # offline tests, no model needed
+ollama pull gemma3:4b
+uv run python solve.py twoSum --model ollama:gemma3:4b --rollouts 4
+uv run python solve.py --all --model ollama:gemma3:4b
 ```
 
-### Single Problem Evaluation
+Each run saves the full search tree as JSON in `results/`.
 
-```bash
-python main.py
-```
+> **Careful:** code written by the model runs on your computer. It runs in a separate process with a timeout, but that is not a security sandbox.
 
-### Multi-Model Benchmarking
+## How it works
 
-```bash
-python benchmark_challenges.py
-```
+Each node of the tree is one answer to the problem.
 
-This will run comprehensive benchmarks across multiple models with 3 runs per problem for statistical reliability.
+1. **Start** with two answers: "I don't know" and a first attempt by the model.
+2. **Select** the node with the highest UCT value that is not fully expanded.
+3. **Self-refine:** the model criticizes that answer, then writes a better one.
+4. **Self-evaluate:** the model scores the answer from -100 to 100. The parent is scored again too.
+5. **Backpropagate** the value to every ancestor and update UCT.
+6. Repeat until an answer passes the visible tests or the rollouts run out.
 
-## 📊 Current Evaluation System
+The last test of each problem is hidden from the search. It is only used to check the final answer.
 
-### Features
+## Compared with the paper
 
-- **Dual Evaluation**: Partial (visible tests) vs Full (including hidden tests)
-- **Multi-Run Testing**: 3 runs per problem for consistency analysis
-- **Complex Type Support**: LinkedList, arrays, custom data structures
-- **Comprehensive Reporting**: CSV and JSON outputs with timestamps
-- **Model Comparison**: Easy switching between different LLM models
+| Paper | Here |
+|---|---|
+| Q is the average of the minimum and the mean reward (eq. 2) | Same |
+| A parent's Q is averaged with its best child (eq. 3) | Same, and it reaches every ancestor |
+| UCT selection (eq. 4) | Same form, with `ln(N + 1)` and c = 1.414. The paper does not give c |
+| A node is fully expanded when it reaches the child limit and a child beats it | Same, with a limit of 3 |
+| Rewards above 95 are reduced by a constant | Same. The paper does not give the constant, so 50 is my choice |
+| The parent's reward is sampled again with each child | Same |
+| Reward comes only from the model's own judgement | **Different:** the model also sees the results of the visible tests |
+| Stops on rollouts, depth or repeated answers | **Different:** stops on rollouts or when the visible tests pass |
+| Best answer chosen by Q | **Different:** visible tests first, then Q |
+| Math datasets with LLaMA-3 8B | **Different:** 9 LeetCode problems, any Ollama model |
 
-### Supported Models
+Two things to keep in mind:
 
-Currently tested with:
-- `ollama:gemma3:1b`
-- `ollama:deepseek-r1:1.5b`  
-- `ollama:qwen3:1.7b`
+- Rewards go from -100 to 100, so with c = 1.414 the search mostly exploits. Change `UCT_EXPLORATION_CONSTANT` in `src/constants.py` to explore more.
+- Nine well-known problems are enough to see the algorithm work, not to measure a model.
 
-### Evaluation Metrics
+## Results
 
-- **Accuracy**: Percentage of test cases passed
-- **Consistency Score**: Stability across multiple runs
-- **Error Classification**: Runtime errors vs wrong answers
-- **Performance Tracking**: Individual and average results
+One run per model on 1 January 2027, with up to 4 rollouts, on an M1 Ultra. A problem counts as solved only if it passes all tests, hidden one included.
 
-## 🔧 Usage Examples
+| Model | First answer | After the search |
+|---|---|---|
+| `gemma3:4b` | 7/9 | 9/9 |
+| `gemma3:1b` | 0/9 | 2/9 |
 
-### Programmatic Usage
+With `gemma3:4b`, the search fixed `maxArea` in 3 rollouts and `mergeKLists` in 1. This is a single run on nine problems, so expect the numbers to move.
 
-```python
-from src.batch_runner import run_simple_benchmark
+The files from June 2025 in `results/` came from an older version. Two of the three `mergeKLists` tests had malformed inputs, so a correct solution could not pass them. Don't use those numbers for that problem.
 
-# Run benchmark for specific model
-csv_file, json_file = run_simple_benchmark("ollama:qwen3:1.7b")
-```
+## Files
 
-### Custom Problem Evaluation
-
-```python
-from src.evaluator import get_problem, CodeTester
-from src.client import AISuiteClient
-
-# Load problem and evaluate
-problem = get_problem("twoSum")
-client = AISuiteClient(model="ollama:gemma3:1b")
-tester = CodeTester()
-
-# Your evaluation logic here...
-```
-
-## 📈 Research Implementation Roadmap
-
-### Phase 1: Foundation (✅ Current)
-- [x] Basic evaluation system
-- [x] Multi-model benchmarking
-- [x] Statistical analysis framework
-
-### Phase 2: Core Algorithm (🚧 Next)
-- [ ] Monte Carlo Tree Search implementation
-- [ ] Self-refine mechanism
-- [ ] Solution tree exploration
-- [ ] Candidate generation and selection
-
-## 🤝 Contributing
-
-This is part of an educational research series. Contributions, suggestions, and discussions about the implementation are welcome!
-
-**Areas for contribution:**
-- Core MCTS algorithm implementation
-- Additional evaluation metrics
-- New problem datasets
-- Performance optimizations
-
-## 📚 References
-
-Zhang, et al. (2024). "Accessing GPT-4 level Mathematical Olympiad Solutions via Monte Carlo Tree Self-refine with LLama-3 8B: A Technical Report."
-
----
-
-**🧬 Research VibeCoded - Making AI Research Accessible Through Code** 
+- `solve.py`: run the search
+- `src/mcts.py`: the algorithm
+- `src/prompt_templates.py`: answer, reward, reflection and refinement prompts
+- `src/code_runner.py`: runs the generated code against the tests
+- `benchmark_challenges.py`: the same problems without search, as a baseline

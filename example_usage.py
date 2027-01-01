@@ -15,8 +15,9 @@ llm = AISuiteClient(
 )
 
 # Create and run MCTS (now takes problem_id instead of problem data)
-mcts = MCTS(llm=llm, max_iter=0)
-mcts.fit("twoSum")  # Pass problem ID, not full data
+mcts = MCTS(llm=llm, max_iter=4)
+result = mcts.fit("twoSum")  # Pass problem ID, not full data
+print("Result:", result)
 # %%
 # Access functionality as user requested
 nodes = mcts.get_nodes()

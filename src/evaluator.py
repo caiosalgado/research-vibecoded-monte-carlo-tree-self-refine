@@ -4,13 +4,10 @@ Core functions for automated code evaluation
 Essential components only
 """
 
-import re
 import json
-import traceback
-from typing import List, Optional, Any
-from .client import AISuiteClient
-from .constants import PROBLEMS_DATA_FILE
-from multiprocessing import Process, Queue
+import re
+from .code_runner import run_tests
+from .constants import DEFAULT_TIMEOUT_SECONDS, PROBLEMS_DATA_FILE
 
 
 def get_problem(problem_id, data_file=PROBLEMS_DATA_FILE):
@@ -60,10 +57,25 @@ Respond with ONLY the function code block. No explanations, no additional text."
     return prompt
 
 
-def extract_code_delimiters(response):
-    """Extract code from structured response"""
+def extract_code_delimiters(response, function_name=None):
+    """
+    Extract code from structured response
+
+    When function_name is given and there are several code blocks, the last one
+    that defines that function wins. Otherwise the first block is used.
+    """
     from .regex_patterns import regex_extract_code_from_markdown
     
+    # Some local models put their reasoning in the response
+    response = response.split('</think>')[-1]
+
+    if function_name:
+        blocks = [f"```python{block}" for block in response.split("```python")[1:]]
+        for block in reversed(blocks):
+            code = regex_extract_code_from_markdown(block)
+            if code and re.search(rf"def\s+{re.escape(function_name)}\s*\(", code):
+                return code
+
     # Try regex patterns first
     code = regex_extract_code_from_markdown(response)
     if code:
@@ -84,98 +96,25 @@ def extract_code_delimiters(response):
 
 
 class CodeTester:
-    """Essential code testing functionality"""
-    
-    def __init__(self):
-        # Create namespace with required types and classes
-        self.namespace = {
-            'List': List,
-            'Optional': Optional,
-            'ListNode': self.create_listnode_class()
-        }
-    
-    def create_listnode_class(self):
-        """Create ListNode class for linked list problems"""
-        class ListNode:
-            def __init__(self, val=0, next=None):
-                self.val = val
-                self.next = next
-                
-            def to_list(self):
-                """Convert linked list to Python list for comparison"""
-                result = []
-                current = self
-                while current:
-                    result.append(current.val)
-                    current = current.next
-                return result
-            
-            def __eq__(self, other):
-                """Allow direct comparison with lists"""
-                if isinstance(other, list):
-                    return self.to_list() == other
-                return False
-                
-        return ListNode
-    
-    def list_to_linked_list(self, lst):
-        """Convert Python list to linked list"""
-        if not lst:
-            return None
-        
-        ListNode = self.namespace['ListNode']
-        head = ListNode(lst[0])
-        current = head
-        
-        for val in lst[1:]:
-            current.next = ListNode(val)
-            current = current.next
-            
-        return head
-    
-    def prepare_inputs(self, test_input, function_id):
-        """Prepare test inputs based on function requirements"""
-        # Handle linked list problems
-        if 'addTwoNumbers' in function_id or 'mergeKLists' in function_id:
-            if function_id == 'addTwoNumbers':
-                # Convert two lists to linked lists
-                return [self.list_to_linked_list(test_input[0]), 
-                       self.list_to_linked_list(test_input[1])]
-            elif function_id == 'mergeKLists':
-                # Convert list of lists to list of linked lists
-                return [[self.list_to_linked_list(lst) for lst in test_input[0]]]
-        
-        # For most problems, return as-is
-        return test_input
-    
-    def normalize_output(self, actual):
-        """Normalize output for comparison"""
-        # Handle LinkedList results
-        if hasattr(actual, 'to_list'):
-            return actual.to_list()
-        elif hasattr(actual, 'val'):  # Single node
-            return [actual.val]
-        return actual
-    
-    def run_evaluation(self, code, problem_data, test_type='all', timeout_seconds: float = 3.0):
+    """Runs a candidate solution against the tests of a problem"""
+
+    def run_evaluation(self, code, problem_data, test_type='all', timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS):
         """
         Run evaluation on the generated code
-        
+
         Args:
             code: Python code string to evaluate
             problem_data: Problem data from JSON
-            test_type: 'all' or 'partial' (excludes last test)
-            timeout_seconds: Timeout in seconds
-        
+            test_type: 'all' or 'partial' (excludes the last, hidden test)
+            timeout_seconds: Timeout for all tests together
+
         Returns:
             Dictionary with test results
         """
         tests = problem_data['tests']
-        
-        # Select test subset based on type
         if test_type == 'partial':
             tests = tests[:-1]
-        
+
         results = {
             'total': len(tests),
             'passed': 0,
@@ -184,10 +123,11 @@ class CodeTester:
             'accuracy': 0.0,
             'test_type': test_type
         }
-        
-        # Safety check: Handle empty or None code
+        if not tests:
+            return results
+
         if not code or not code.strip():
-            results['failed'] = results['total']  # All tests failed due to no code
+            results['failed'] = results['total']
             results['errors'].append({
                 'error_type': 'no_code_provided',
                 'error_message': 'No code was provided or extracted from the response',
@@ -196,109 +136,10 @@ class CodeTester:
                 'actual': 'Empty or None'
             })
             return results
-        
-        if not tests:
-            return results
-        
-        try:
-            result_queue = Queue()
-            
-            def worker():
-                try:
-                    # Execute the code in our prepared namespace
-                    exec(code, self.namespace)
-                    func = self.namespace[problem_data['id']]
-                    
-                    for i, test in enumerate(tests):
-                        try:
-                            # Prepare inputs for this specific function
-                            inputs = self.prepare_inputs(test['input'], problem_data['id'])
-                            expected = test['expected']
-                            
-                            # Call the function
-                            if len(inputs) == 1:
-                                actual = func(inputs[0])
-                            else:
-                                actual = func(*inputs)
-                            
-                            # Normalize output for comparison
-                            actual = self.normalize_output(actual)
-                            
-                            # Compare results
-                            if actual == expected:
-                                results['passed'] += 1
-                            else:
-                                results['failed'] += 1
-                                results['errors'].append({
-                                    'test_index': i,
-                                    'input': test['input'],
-                                    'expected': expected,
-                                    'actual': actual,
-                                    'error_type': 'wrong_answer'
-                                })
-                                
-                        except Exception as e:
-                            results['failed'] += 1
-                            results['errors'].append({
-                                'test_index': i,
-                                'input': test['input'],
-                                'expected': test['expected'],
-                                'error_type': 'runtime_error',
-                                'error_message': str(e),
-                                'traceback': traceback.format_exc()
-                            })
-                    
-                    result_queue.put({'success': True, 'results': results})
-                except Exception as e:
-                    result_queue.put({'success': False, 'error': str(e)})
-            
-            p = Process(target=worker)
-            p.start()
-            p.join(timeout=timeout_seconds)
-            
-            if p.is_alive():
-                p.terminate()
-                p.join()
-                # Return proper format for timeout case
-                results['failed'] = results['total']  # All tests failed due to timeout
-                results['errors'].append({
-                    'error_type': 'timeout',
-                    'error_message': f'Evaluation timed out after {timeout_seconds} seconds'
-                })
-                results['accuracy'] = 0.0
-                return results
-            
-            if result_queue.empty():
-                # Return proper format for empty queue case
-                results['failed'] = results['total']  # All tests failed
-                results['errors'].append({
-                    'error_type': 'unknown_error',
-                    'error_message': 'No result from evaluation process'
-                })
-                results['accuracy'] = 0.0
-                return results
-            
-            result = result_queue.get()
-            
-            if result['success']:
-                results = result['results']
-                results['accuracy'] = results['passed'] / results['total'] if results['total'] > 0 else 0.0
-                return results
-            else:
-                # Return proper format for worker error case
-                results['failed'] = results['total']  # All tests failed
-                results['errors'].append({
-                    'error_type': 'runtime_error',
-                    'error_message': result['error']
-                })
-                results['accuracy'] = 0.0
-                return results
-            
-        except Exception as e:
-            results['errors'].append({
-                'error_type': 'compilation_error',
-                'error_message': str(e),
-                'traceback': traceback.format_exc()
-            })
-            
-        return results 
+
+        outcomes = run_tests(code, problem_data['id'], tests, timeout_seconds)
+        results['errors'] = [outcome for outcome in outcomes if not outcome['passed']]
+        results['failed'] = len(results['errors'])
+        results['passed'] = results['total'] - results['failed']
+        results['accuracy'] = results['passed'] / results['total']
+        return results

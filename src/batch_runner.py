@@ -57,7 +57,7 @@ def run_batch_evaluation(problem_ids, model=DEFAULT_MODEL, max_problems=None):
             # Create prompt and get response
             input_prompt = create_evaluation_prompt(problem)
             response = client.respond(input_prompt, print_response=False)
-            code = extract_code_delimiters(response)
+            code = extract_code_delimiters(response, problem['id'])
             
             if not code:
                 results.append({
@@ -229,7 +229,7 @@ def run_simple_benchmark(model_name=DEFAULT_MODEL):
                 # Generate prompt and get LLM response
                 prompt = create_evaluation_prompt(problem)
                 response = client.respond(prompt, print_response=True)
-                code = extract_code_delimiters(response)
+                code = extract_code_delimiters(response, problem['id'])
                 
                 if not code:
                     run_result = {

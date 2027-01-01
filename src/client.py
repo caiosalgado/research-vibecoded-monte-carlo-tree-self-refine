@@ -8,6 +8,10 @@ import aisuite as ai
 from .constants import DEFAULT_MODEL, DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE, OLLAMA_TIMEOUT
 
 
+class LLMError(RuntimeError):
+    """The model could not be reached or returned nothing"""
+
+
 class AISuiteClient:
     def __init__(self, model=DEFAULT_MODEL, system_prompt=DEFAULT_SYSTEM_PROMPT, temperature=DEFAULT_TEMPERATURE):
         """
@@ -66,14 +70,14 @@ class AISuiteClient:
                 print("AI Response:")
                 print(ai_response)
                 print("--------------------------------")
-            
-            return ai_response
-            
+
         except Exception as e:
-            error_msg = f"Error: {e}"
-            if print_response:
-                print(error_msg)
-            return error_msg
+            # Returning the error as text would make the search treat it as an answer
+            raise LLMError(f"{self.model}: {e}") from e
+
+        if not ai_response or not ai_response.strip():
+            raise LLMError(f"{self.model} returned an empty response")
+        return ai_response
 
 
 def main():

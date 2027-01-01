@@ -9,6 +9,19 @@ import random
 from .constants import DONT_KNOW_RESPONSES
 
 
+def format_errors(errors, limit=3):
+    """List the first errors, with the exception message when the code crashed"""
+    lines = []
+    for i, error in enumerate(errors[:limit], 1):
+        error_type = error.get('error_type', 'unknown')
+        if error_type == 'wrong_answer':
+            detail = f"Input {error['input']}: Expected {error['expected']}, Got {error['actual']}"
+        else:
+            detail = error.get('error_message', 'N/A')
+        lines.append(f"{i}. {error_type}: {detail}\n")
+    return ''.join(lines)
+
+
 def create_weak_answer(problem_data):
     """Create structured prompt with reasoning process and verification sections"""
     visible_tests = problem_data['tests'][:-1]  # Hide last test
@@ -101,12 +114,7 @@ def call_reward(llm_answer, partial_accuracy_feedback, problem_data):
         
         if errors:
             feedback_str += "\n**Errors Found:**\n"
-            for i, error in enumerate(errors[:3], 1):  # Show first 3 errors
-                error_type = error.get('error_type', 'unknown')
-                error_msg = error.get('error_message', 'N/A')
-                expected = error.get('expected', 'N/A')
-                actual = error.get('actual', 'N/A')
-                feedback_str += f"{i}. {error_type}: Expected {expected}, Got {actual}\n"
+            feedback_str += format_errors(errors)
     
     prompt = f"""Analyze the following LLM answer and test results:
 
@@ -180,11 +188,7 @@ def create_reflection_prompt(problem_data, llm_answer, test_performance):
         
         if errors:
             performance_str += "\n**Errors Found:**\n"
-            for i, error in enumerate(errors[:3], 1):  # Show first 3 errors
-                error_type = error.get('error_type', 'unknown')
-                expected = error.get('expected', 'N/A')
-                actual = error.get('actual', 'N/A')
-                performance_str += f"{i}. {error_type}: Expected {expected}, Got {actual}\n"
+            performance_str += format_errors(errors)
     
     prompt = f"""Analyze the following coding solution and provide critical feedback:
 
@@ -248,11 +252,7 @@ def create_improvement_prompt(problem_data, original_answer, test_performance, r
         
         if errors:
             performance_str += "\n**Previous Errors:**\n"
-            for i, error in enumerate(errors[:3], 1):  # Show first 3 errors
-                error_type = error.get('error_type', 'unknown')
-                expected = error.get('expected', 'N/A')
-                actual = error.get('actual', 'N/A')
-                performance_str += f"{i}. {error_type}: Expected {expected}, Got {actual}\n"
+            performance_str += format_errors(errors)
     
     prompt = f"""Improve the following coding solution based on critical feedback:
 

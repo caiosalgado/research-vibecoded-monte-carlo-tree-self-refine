@@ -1,7 +1,7 @@
 [project]
-name = "aisuite-hello-world"
+name = "mcts-self-refine"
 version = "0.1.0"
-description = "Add your description here"
+description = "Monte Carlo Tree Self-Refine for coding problems with local models"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
     "matplotlib>=3.10.3",
     "numpy>=2.3.1",
     "pandas>=2.3.0",
+    "pydantic>=2",
     "seaborn>=0.13.2",
 ]
 
@@ -18,3 +19,7 @@ dependencies = [
 dev = [
     "pytest>=8.4.1",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
